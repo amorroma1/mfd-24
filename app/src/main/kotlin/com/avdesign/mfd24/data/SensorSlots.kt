@@ -189,6 +189,7 @@ class SensorSlots(context: Context) : SensorEventListener {
             Diag.d(TAG, if (worn) "back on the wrist" else "off the wrist")
             // A wrist that has just come back is a new chance; the back-off was about a table.
             if (worn) missedWindows = 0 else closeWindow("off the wrist")
+            followWristInteractive(worn)
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -366,6 +367,27 @@ class SensorSlots(context: Context) : SensorEventListener {
         }
     }
 
+    /**
+     * The screen-on registration follows the wrist as well, not only the windows. A watch on its
+     * charger with *stay awake while charging* on keeps the face interactive for as long as it is
+     * plugged in, and the pulse slot held the LED on against the cradle the whole time, blinking
+     * as it hunted for a pulse — seen on 2026-11-28, `dumpsys sensorservice` showing the face
+     * holding the heart-rate sensor at 66.7 ms with the off-body detector reading 0. Off the wrist
+     * the slot goes to dashes rather than keeping a figure that is no longer anybody's.
+     */
+    private fun followWristInteractive(worn: Boolean) {
+        if (!listening || (left != Kind.HEART_RATE && right != Kind.HEART_RATE)) return
+        if (!permitted(Kind.HEART_RATE)) return
+        val sensor = heartSensor ?: return
+        if (worn) {
+            runCatching { manager?.registerListener(this, sensor, SensorManager.SENSOR_DELAY_UI) }
+        } else {
+            runCatching { manager?.unregisterListener(this, sensor) }
+            state.heartRate = NO_READING
+            onAmbientReading?.invoke()
+        }
+    }
+
     private fun start() {
         val sensorManager = manager ?: return
         // The screen is on, so a wrist was raised: whatever the windows had given up on is over.
@@ -377,6 +399,13 @@ class SensorSlots(context: Context) : SensorEventListener {
                 // Nothing to do about it here — the editor is where a permission can be asked for,
                 // and the readout shows dashes until it is granted.
                 Diag.d(TAG, "${kind.name} not permitted")
+                continue
+            }
+            if (kind == Kind.HEART_RATE && !onBody) {
+                // Off the wrist: an LED against a table or a charger. `listening` still goes up
+                // below, so the wrist's return finds the screen-on state and registers this one.
+                state.heartRate = NO_READING
+                any = true
                 continue
             }
             if (kind == Kind.STEPS && stepsFromPlatform) {
